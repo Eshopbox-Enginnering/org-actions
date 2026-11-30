@@ -433,7 +433,11 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
       try {
         const found = (await request('GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}',
           {workflow_id:candidate})).data;
-        if (found.state === 'active') available.push(candidate);
+        const path = `.github/workflows/${candidate}`;
+        if (found.state !== 'active' || (found.path && found.path !== path)) continue;
+        // An active Actions record may outlive its file after a rename.
+        await request('GET /repos/{owner}/{repo}/contents/{path}', {path, ref: 'main'});
+        available.push(candidate);
       } catch (error) { if (error.status !== 404) throw error; }
     }
     if (available.length !== 1)
