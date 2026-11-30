@@ -239,5 +239,26 @@ class InstallerTests(unittest.TestCase):
                 with mock.patch.object(planner, "api_json", side_effect=api), mock.patch.object(planner, "file_at", side_effect=lambda repo,path,ref: b"on:\n  workflow_dispatch:\n" if path.endswith(filename) else None):
                     self.assertEqual(planner.inspect("service", "all")[0], "eligible")
 
+
+    def test_planner_ignores_stale_active_workflow_record(self):
+        spec = importlib.util.spec_from_file_location("plan_rename", ROOT / "staging-deploy/plan-rollout.py")
+        planner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(planner)
+        def api(path):
+            if "/actions/workflows/" in path:
+                filename = path.rsplit("/", 1)[-1]
+                return {"state": "active" if filename in ("cicd.yml", "ci-cd.yaml") else "disabled_manually",
+                        "path": ".github/workflows/" + filename}
+            return {"default_branch": "main"}
+        def file_at(repo, path, ref):
+            if path.endswith("/cicd.yml"):
+                return b"on:\n  workflow_dispatch:\n"
+            if path.endswith("/ci-cd.yaml") and ref == "staging":
+                return b"on:\n  workflow_dispatch:\n"
+            return None
+        with mock.patch.object(planner, "api_json", side_effect=api), \
+             mock.patch.object(planner, "file_at", side_effect=file_at):
+            self.assertEqual(planner.inspect("service", "all")[0], "eligible")
+
 if __name__ == "__main__":
     unittest.main()
