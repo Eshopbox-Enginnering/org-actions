@@ -96,8 +96,10 @@ def inspect(repo, target):
             if "404" in str(exc) or "Not Found" in str(exc):
                 continue
             raise
-        if workflow.get("state") == "active":
-            active.append(filename)
+        if workflow.get("state") == "active" and workflow.get("path", f".github/workflows/{filename}") == f".github/workflows/{filename}":
+            # GitHub can retain active records for renamed/deleted workflows.
+            if file_at(repo, f".github/workflows/{filename}", "main") is not None:
+                active.append(filename)
     if len(active) != 1:
         return "skipped", f"expected exactly one active CI/CD workflow from {DEPLOY}, found {active}"
     workflow_file = active[0]
