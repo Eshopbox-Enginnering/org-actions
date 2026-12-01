@@ -539,4 +539,4 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
   }
 }
 
-module.exports = { refreshStagingCheck, deploy, command, StagingGit, verifyCodex, verifyChecks, nextTag, hasCodexQuotaEvidence };
+module.exports = { DEPLOY_WORKFLOWS, refreshStagingCheck, deploy, command, StagingGit, verifyCodex, verifyChecks, nextTag, hasCodexQuotaEvidence };
