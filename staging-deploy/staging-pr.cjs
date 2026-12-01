@@ -1,7 +1,7 @@
 'use strict';
 
 // Extends Shivani's validated read/review/check logic. Never directly pushes staging.
-const {StagingGit, nextTag} = require('./auto-staging-deploy.cjs');
+const {StagingGit, nextTag, DEPLOY_WORKFLOWS} = require('./auto-staging-deploy.cjs');
 // The original main-targeted PR is the sole place for review and CI gates.
 // This temporary promotion PR is merged through the approved organization App,
 // without waiting for separate staging PR CI or a human approval.
@@ -13,7 +13,7 @@ class StagingPR extends StagingGit {
   }
 
   async publish({number, head, issue, workflowFile, assertCurrent, status}) {
-    if (!['cicd.yml','ci-cd.yml'].includes(workflowFile))
+    if (!DEPLOY_WORKFLOWS.includes(workflowFile))
       throw new Error('Unsupported CI/CD workflow for staging promotion');
     // If this exact reviewed head is already in staging (e.g. prior promotion
     // merged, but tag or dispatch failed), resume at tagging instead of

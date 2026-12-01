@@ -262,7 +262,8 @@ test('PR-controlled workflow code never executes on a persistent checks runner',
   assert.ok(deploy.includes('group: checks-runners')); // acknowledgment only
 });
 
-test('integration: create promotion PR, App-admin merge, verify ancestry, publish tag only', async () => {
+for (const workflowFile of ['cicd.yml', 'ci-cd.yml', 'cicd.yaml', 'ci-cd.yaml']) {
+test(`integration: promote and publish tag using ${workflowFile}`, async () => {
   const base='1'.repeat(40), head='2'.repeat(40), tree='3'.repeat(40);
   const promotion='4'.repeat(40), mergedSha='5'.repeat(40);
   const events=[];
@@ -294,7 +295,7 @@ test('integration: create promotion PR, App-admin merge, verify ancestry, publis
       return '';
     }
     if(cmd==='merge-tree')return tree;
-    if(cmd==='show')return 'on:\n  workflow_dispatch:\n';
+    if(cmd==='show'){assert.equal(args[1],tree+':.github/workflows/'+workflowFile);return 'on:\n  workflow_dispatch:\n';}
     if(cmd==='-c'&&args.includes('commit-tree'))return promotion;
     if(cmd==='push'){
       events.push('push '+args.slice(1).join(' '));return '';
@@ -307,7 +308,7 @@ test('integration: create promotion PR, App-admin merge, verify ancestry, publis
     throw Error('Unexpected git command: '+args.join(' '));
   };
   let currentCalls=0;
-  const result=await subject.publish({number:466,head,issue:'7064',workflowFile:'ci-cd.yml',
+  const result=await subject.publish({number:466,head,issue:'7064',workflowFile,
     assertCurrent:async()=>{currentCalls++;},status:async()=>{}});
   assert.deepEqual(result,{tag:'dev-v1.0.1',commit:mergedSha});
   assert.ok(currentCalls>=3);
@@ -317,6 +318,7 @@ test('integration: create promotion PR, App-admin merge, verify ancestry, publis
   assert.ok(events.some(e=>e.startsWith('push ')&&e.includes('refs/tags/dev-v1.0.1')));
   assert.ok(!events.some(e=>e.includes(':refs/heads/staging')));
 });
+}
 
 test('integration: already-merged head publishes only a tag, without another PR',async()=>{
   const staging='7'.repeat(40),head='8'.repeat(40);
@@ -355,14 +357,14 @@ test('final successful staging comment mentions original PR author, never on fai
   assert.ok(!source.includes("POST /repos/{owner}/{repo}/issues/comments"));
 });
 
-test('internal-apps ci-cd.yml and standard cicd.yml are both detected', () => {
+test('discovery and promotion share all four supported workflow filenames', () => {
   const main = fs.readFileSync(path.join(__dirname,'auto-staging-deploy.cjs'),'utf8');
   const promotion = fs.readFileSync(path.join(__dirname,'staging-pr.cjs'),'utf8');
-  assert.ok(main.includes("['cicd.yml', 'ci-cd.yml']"));
+  assert.ok(main.includes("['cicd.yml', 'ci-cd.yml', 'cicd.yaml', 'ci-cd.yaml']"));
   assert.ok(main.includes('const workflowFile = available[0]'));
   assert.ok(main.includes('workflow_id: workflowFile'));
   assert.ok(main.includes('workflowFile, assertCurrent'));
-  assert.ok(promotion.includes("['cicd.yml','ci-cd.yml'].includes(workflowFile)"));
+  assert.ok(promotion.includes("DEPLOY_WORKFLOWS.includes(workflowFile)"));
   assert.ok(promotion.includes("' :.github/workflows/'")===false);
   assert.ok(promotion.includes("tree + ':.github/workflows/' + workflowFile"));
 });
