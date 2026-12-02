@@ -245,30 +245,50 @@ function hasCodexQuotaEvidence({comments, head, latestRequestAt = 0, prCreatedAt
   });
 }
 
-async function refreshStagingCheck({ pages, request, head, number }) {
+async function refreshStagingCheck({ pages, request, head, number, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now }) {
   const findRun = async () => newest((await pages('GET /repos/{owner}/{repo}/actions/runs', { head_sha: head }))
     .filter(r => stagingWorkflow(r) && r.head_sha === head && (r.pull_requests || []).some(p => p.number === number)));
   const staging = await findRun();
   if (!staging) throw new Error('Staging-presence workflow not found for this PR head.');
-  if (staging.status !== 'completed') return '⏳ Staging-presence check already queued or running';
-  if (staging.conclusion === 'success') return '✅ Staging-presence check passed';
-  const jobs = await pages('GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs', { run_id: staging.id, filter: 'latest' });
-  const job = newest(jobs.filter(j => j.name === 'check-commits' || j.name === STAGING_CHECK));
-  if (!job) throw new Error('Staging-presence check job not found.');
-  if (job.status !== 'completed') return '⏳ Staging-presence check already queued or running';
-  try {
-    await request('POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun', { job_id: job.id });
-  } catch (error) {
-    // Another actor may have started a rerun between the read and POST.
-    if (error.status !== 409 && error.status !== 422 && error.status !== 403) throw error;
-    const current = await findRun();
-    if (current && current.status !== 'completed') return '⏳ Staging-presence check already queued or running';
-    if (current?.conclusion === 'success') return '✅ Staging-presence check passed';
-    throw error;
-  }
-  return '⏳ Staging-presence check rerun requested';
-}
+  if (staging.status === 'completed' && staging.conclusion === 'success') return '✅ Staging-presence check passed';
 
+  let rerunRequested = false;
+  if (staging.status === 'completed') {
+    const jobs = await pages('GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs', { run_id: staging.id, filter: 'latest' });
+    const job = newest(jobs.filter(j => j.name === 'check-commits' || j.name === STAGING_CHECK));
+    if (!job) throw new Error('Staging-presence check job not found.');
+    if (job.status === 'completed' && job.conclusion !== 'success') {
+      try {
+        await request('POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun', { job_id: job.id });
+        rerunRequested = true;
+      } catch (error) {
+        // A concurrent rerun may have started between inspection and POST.
+        if (![403, 409, 422].includes(error.status)) throw error;
+        const current = await findRun();
+        if (current?.status === 'completed' && current.conclusion === 'success') return '✅ Staging-presence check passed';
+        if (!current || current.status === 'completed') throw error;
+      }
+    }
+  }
+
+  // Observe the original PR run, not unrelated runs on staging; never mark the
+  // deployment failed because post-deploy verification is slow or unsuccessful.
+  const deadline = now() + 3 * 60 * 1000;
+  let sawRunInProgress = staging.status !== 'completed';
+  do {
+    const current = await request('GET /repos/{owner}/{repo}/actions/runs/{run_id}', { run_id: staging.id });
+    const run = current.data;
+    if (run.status !== 'completed') sawRunInProgress = true;
+    if (run.status === 'completed' && (!rerunRequested || sawRunInProgress || Number(run.run_attempt || 1) > Number(staging.run_attempt || 1))) {
+      return run.conclusion === 'success'
+        ? '✅ Staging-presence check passed'
+        : '⚠️ Staging-presence check ' + (run.conclusion || 'did not pass') + '; review the original PR check';
+    }
+    if (now() >= deadline) break;
+    await sleep(5000);
+  } while (true);
+  return '⏳ Staging-presence check rerun pending; verify the original PR check';
+}
 async function deploy({ github, context, core, git, command: run, forceDeployUsers = process.env.FORCE_DEPLOY_USERS || '', sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now }) {
   const event = context.payload;
   if (context.eventName !== 'issue_comment' || event.action !== 'created' || !event.issue?.pull_request) return;
@@ -524,7 +544,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     }
     // Deployment is already confirmed. Follow-up check errors must not overwrite it.
     try {
-      postDeployCheck = await refreshStagingCheck({ pages, request, head, number });
+      postDeployCheck = await refreshStagingCheck({ pages, request, head, number, sleep, now });
     } catch (error) {
       postDeployCheck = '⚠️ Staging-presence check refresh failed; rerun the check manually: ' + error.message;
       core.warning(postDeployCheck);
