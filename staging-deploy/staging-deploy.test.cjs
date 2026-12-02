@@ -409,36 +409,62 @@ test('already-merged snapshot without dispatchable ci-cd.yml never creates a tag
 });
 
 const {refreshStagingCheck} = require('./auto-staging-deploy.cjs');
-function stagingCheckFixture(status, conclusion) {
+function stagingCheckFixture(status, conclusion, runAttempt = 1) {
   return {id:10, path:'.github/workflows/check-commits-in-staging.yml', head_sha:SHA,
-    pull_requests:[{number:1}], status, conclusion};
+    pull_requests:[{number:1}], status, conclusion, run_attempt:runAttempt};
 }
-test('post-deployment check skips already successful or running workflow', async () => {
-  for (const [status, conclusion, expected] of [
-    ['completed','success',/passed/], ['queued',null,/already queued/], ['in_progress',null,/already queued/]
-  ]) {
-    const result = await refreshStagingCheck({head:SHA,number:1,
-      pages:async()=>[stagingCheckFixture(status,conclusion)],
-      request:async()=>assert.fail('must not rerun')});
-    assert.match(result,expected);
-  }
+test('post-deployment check skips already successful workflow', async () => {
+  const result=await refreshStagingCheck({head:SHA,number:1,
+    pages:async()=>[stagingCheckFixture('completed','success')],
+    request:async()=>assert.fail('must not rerun')});
+  assert.match(result,/passed/);
 });
-test('post-deployment check reruns completed failed check', async () => {
-  const result = await refreshStagingCheck({head:SHA,number:1,
-    pages:async route=>route.endsWith('/jobs')?[{id:11,name:'check-commits',status:'completed'}]:[stagingCheckFixture('completed','failure')],
-    request:async (route,args)=>{assert.match(route,/rerun$/);assert.equal(args.job_id,11);}});
-  assert.match(result,/rerun requested/);
+test('post-deployment check waits for rerun and confirms success', async () => {
+  let polls=0,reruns=0;
+  const result=await refreshStagingCheck({head:SHA,number:1,
+    pages:async route=>route.endsWith('/jobs')?[{id:11,name:'check-commits',status:'completed',conclusion:'failure'}]:
+      [stagingCheckFixture('completed','failure')],
+    request:async(route,args)=>{
+      if(route.endsWith('/rerun')) {reruns++;assert.equal(args.job_id,11);return {data:{}};}
+      if(route.endsWith('/actions/runs/{run_id}'))return {data:++polls===1?
+        {status:'in_progress',run_attempt:2}:{status:'completed',conclusion:'success',run_attempt:2}};
+      assert.fail(route);
+    },sleep:async()=>{},now:()=>0});
+  assert.match(result,/passed/);
+  assert.equal(reruns,1);
 });
-test('concurrent check rerun rejection is reconciled against fresh workflow status', async () => {
+test('failed rerun is reported independently of successful deployment', async () => {
+  const result=await refreshStagingCheck({head:SHA,number:1,
+    pages:async route=>route.endsWith('/jobs')?[{id:11,name:'check-commits',status:'completed',conclusion:'failure'}]:
+      [stagingCheckFixture('completed','failure')],
+    request:async route=>route.endsWith('/rerun')?{data:{}}:
+      {data:{status:'completed',conclusion:'failure',run_attempt:2}},
+    sleep:async()=>{},now:()=>0});
+  assert.match(result,/did not pass|failure/);
+  assert.doesNotMatch(result,/passed/);
+});
+test('concurrent check rerun rejection is reconciled and observed', async () => {
   let reads=0;
-  const result = await refreshStagingCheck({head:SHA,number:1,
-    pages:async route=>route.endsWith('/jobs')?[{id:11,name:'check-commits',status:'completed'}]:
-      [++reads===1?stagingCheckFixture('completed','failure'):stagingCheckFixture('in_progress',null)],
-    request:async()=>{throw Object.assign(new Error('The workflow run containing this job is already running'),{status:403});}});
-  assert.match(result,/already queued/);
+  const result=await refreshStagingCheck({head:SHA,number:1,
+    pages:async route=>route.endsWith('/jobs')?[{id:11,name:'check-commits',status:'completed',conclusion:'failure'}]:
+      [++reads===1?stagingCheckFixture('completed','failure'):stagingCheckFixture('in_progress',null,2)],
+    request:async route=>{
+      if(route.endsWith('/rerun'))throw Object.assign(new Error('already running'),{status:403});
+      return {data:{status:'completed',conclusion:'success',run_attempt:2}};
+    },sleep:async()=>{},now:()=>0});
+  assert.match(result,/passed/);
+});
+test('post-deployment check times out with pending state rather than falsely passing', async () => {
+  let time=0;
+  const result=await refreshStagingCheck({head:SHA,number:1,
+    pages:async()=>[stagingCheckFixture('queued',null)],
+    request:async()=>({data:{status:'in_progress',run_attempt:1}}),
+    sleep:async()=>{time+=60000;},now:()=>time});
+  assert.match(result,/pending/);
 });
 test('unrelated rerun rejection is not reported as queued', async () => {
   await assert.rejects(refreshStagingCheck({head:SHA,number:1,
-    pages:async route=>route.endsWith('/jobs')?[{id:11,name:'check-commits',status:'completed'}]:[stagingCheckFixture('completed','failure')],
+    pages:async route=>route.endsWith('/jobs')?[{id:11,name:'check-commits',status:'completed',conclusion:'failure'}]:
+      [stagingCheckFixture('completed','failure')],
     request:async()=>{throw Object.assign(new Error('Forbidden'),{status:403});}}),/Forbidden/);
 });
