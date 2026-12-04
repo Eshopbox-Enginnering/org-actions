@@ -344,7 +344,7 @@ async function deploy({ github, context, core, git, command: run, forceDeployUse
 
 **Workflow run:** [View execution](${statusUrl}/actions/runs/${context.runId})
 ${process.env.STAGING_TARGET_RESULTS ? '**Deployment targets:**\n' + process.env.STAGING_TARGET_RESULTS + '\n' : ''}
-${process.env.STAGING_PR_URL ? `**Staging PR:** [View PR](${process.env.STAGING_PR_URL})\n` : ''}${process.env.STAGING_TAG ? `**Tag:** ${process.env.STAGING_RUN_URL ? `[${process.env.STAGING_TAG} — View deployment](${process.env.STAGING_RUN_URL})` : `\`${process.env.STAGING_TAG}\` (awaiting CI/CD run)`}\n` : ''}${process.env.STAGING_RUN_URL ? `**CI/CD:** [View staging run](${process.env.STAGING_RUN_URL})\n` : ''}
+${process.env.STAGING_PR_URL ? `**Staging PR:** [View PR](${process.env.STAGING_PR_URL})\n` : ''}${!process.env.STAGING_TARGETS && process.env.STAGING_TAG ? `**Tag:** ${process.env.STAGING_RUN_URL ? `[${process.env.STAGING_TAG} — View deployment](${process.env.STAGING_RUN_URL})` : `\`${process.env.STAGING_TAG}\` (awaiting CI/CD run)`}\n` : ''}${!process.env.STAGING_TARGETS && process.env.STAGING_RUN_URL ? `**CI/CD:** [View staging run](${process.env.STAGING_RUN_URL})\n` : ''}
 ${!failed && process.env.STAGE_DEPLOY?.startsWith('✅') && /^[A-Za-z0-9-]+$/.test(process.env.STAGING_PR_AUTHOR || '') ? `**PR author:** @${process.env.STAGING_PR_AUTHOR} — staging deployment succeeded; please verify the application.\n` : ''}
 ${postDeployCheck ? `**Post-deployment validation:** ${postDeployCheck}\n` : ''}
 ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\` after fixing it.' : ''}`;
@@ -372,6 +372,23 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     if (pr.head.repo?.id !== pr.base.repo?.id)
       throw new Error('Fork pull requests cannot be promoted automatically: the staging PR would lose fork security restrictions. Use a trusted in-repository feature branch after review.');
     const head = pr.head.sha;
+    const configured = JSON.parse(fs.readFileSync(path.join(__dirname, 'repository-targets.json'), 'utf8'))[repo.owner + '/' + repo.repo];
+    const targetMap = configured ? parseConfig(JSON.stringify(configured)) : null;
+    if (force && targetMap) throw Error('Force deployment with multiple targets is not supported. Use /deploy-staging with explicit targets.');
+    if (!targetMap && normalCommand?.[1]) throw Error('This repository has one deployment target. Use /deploy-staging without arguments.');
+    let selected;
+    try {
+      selected = targetMap ? chooseTargets(normalCommand?.[1] || '', targetMap) : ['default'];
+    } catch (error) {
+      if (!targetMap) throw error;
+      await status('⚠️ ' + error.message + '\n\n' + promptTargets(pr.user?.login || actor, targetMap));
+      return;
+    }
+    if (!selected.length) {
+      await status(promptTargets(pr.user?.login || actor, targetMap));
+      return;
+    }
+    process.env.STAGING_TARGETS = selected.join(', ');
     const assertCurrent = async () => {
       const current = await getPR();
       if (current.state !== 'open' || current.base.ref !== 'main' || current.head.sha !== head) throw new Error('PR head changed or PR is no longer open against main. Retry /deploy-staging after reviewing the current head.');
@@ -468,23 +485,6 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     if (available.length !== 1)
       throw new Error('Expected exactly one active staging CI/CD workflow (cicd.yml, ci-cd.yml, cicd.yaml, ci-cd.yaml); found: ' + available.join(', '));
     const workflowFile = available[0];
-    const configured = JSON.parse(fs.readFileSync(path.join(__dirname, 'repository-targets.json'), 'utf8'))[repo.owner + '/' + repo.repo];
-    const targetMap = configured ? parseConfig(JSON.stringify(configured)) : null;
-    if (force && targetMap) throw Error('Force deployment with multiple targets is not supported. Use /deploy-staging with explicit targets.');
-    if (!targetMap && normalCommand?.[1]) throw Error('This repository has one deployment target. Use /deploy-staging without arguments.');
-    let selected;
-    try {
-      selected = targetMap ? chooseTargets(normalCommand?.[1] || '', targetMap) : ['default'];
-    } catch (error) {
-      if (!targetMap) throw error;
-      await status('⚠️ ' + error.message + '\n\n' + promptTargets(pr.user?.login || actor, targetMap));
-      return;
-    }
-    if (!selected.length) {
-      await status(promptTargets(pr.user?.login || actor, targetMap));
-      return;
-    }
-    process.env.STAGING_TARGETS = selected.join(', ');
     await git.prepare(number, head);
     await assertCurrent();
     const firstPrefix = targetMap ? targetMap[selected[0]].tagPrefix : 'dev-v';
@@ -554,9 +554,13 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
           deployment = (await request('GET /repos/{owner}/{repo}/actions/runs/{run_id}',{run_id:deployment.id})).data;
         }
         if (results.some(r => r.target === target && r.state === 'failed')) {
-        process.env.STAGING_TARGET_RESULTS = results.map(r => '❌ ' + r.target + ' — `'+r.tag+'`').join('\n');
-        break;
-      }
+          process.env.STAGING_TARGET_RESULTS = results.map(r =>
+            '❌ ' + r.target + ' — `' + r.tag + '`' +
+            (r.url ? ' ([run](' + r.url + '))' : '')).join('\n');
+          process.env.STAGE_DEPLOY = '⚠️ Deployment timed out for ' + target;
+          await status('⚠️ Staging deployment timed out for ' + target);
+          break;
+        }
       }
       let verified = deployment.conclusion === 'success';
       if (verified && targetMap) {
