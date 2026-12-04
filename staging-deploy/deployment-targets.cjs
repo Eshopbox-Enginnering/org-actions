@@ -12,12 +12,13 @@ function parseConfig(content) {
   const prefixes = new Set();
   for (const [name, item] of entries) {
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name) || !item || typeof item !== 'object' ||
-        !/^dev_[a-z][a-z0-9_-]*-$/.test(item.tagPrefix) ||
+        !/^dev(?:_[a-z][a-z0-9_-]*)?-$/.test(item.tagPrefix) ||
+        !['v3','plain3','v2'].includes(item.versionFormat || 'plain3') ||
         typeof item.jobName !== 'string' || !item.jobName.trim() || item.jobName.length > 150 ||
         prefixes.has(item.tagPrefix))
       throw Error('Invalid or repeated staging target/tag prefix: ' + name);
     prefixes.add(item.tagPrefix);
-    targets[name] = {tagPrefix:item.tagPrefix,jobName:item.jobName};
+    targets[name] = {tagPrefix:item.tagPrefix,jobName:item.jobName,versionFormat:item.versionFormat || 'plain3'};
   }
   return targets;
 }
@@ -43,22 +44,29 @@ function promptTargets(author, targets) {
     '- `/deploy-staging all` — all configured services'
   ].join('\n');
 }
-function nextTargetTag(prefix, tags) {
-  if (!/^dev_[a-z][a-z0-9_-]*-$/.test(prefix)) throw Error('Invalid deployment tag prefix.');
+function nextTargetTag(prefix, tags, format = 'plain3') {
+  if (!/^dev(?:_[a-z][a-z0-9_-]*)?-$/.test(prefix) ||
+      !['v3','plain3','v2'].includes(format)) throw Error('Invalid deployment tag prefix or version format.');
   const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp('^' + escaped + '(\\d+)\\.(\\d+)\\.(\\d+)$');
-  const versions = tags.map(tag => pattern.exec(tag)).filter(Boolean)
-    .map(match => match.slice(1).map(BigInt)).sort((a,b) => {
-      for (let i = 0; i < 3; i++) if(a[i] !== b[i]) return a[i] > b[i] ? -1 : 1;
+  const pattern = new RegExp('^' + escaped +
+    (format === 'v2' ? 'v(\\d+)\\.(\\d+)$' :
+      format === 'v3' ? 'v(\\d+)\\.(\\d+)\\.(\\d+)$' :
+        '(\\d+)\\.(\\d+)\\.(\\d+)$'));
+  const matches = tags.map(tag => pattern.exec(tag)).filter(Boolean)
+    .sort((a,b) => {
+      for(let i=1;i<a.length;i++) {
+        const av=BigInt(a[i]),bv=BigInt(b[i]);
+        if(av!==bv)return av>bv?-1:1;
+      }
       return 0;
     });
-  const [major,minor,patch] = versions[0] || [0n,0n,0n];
-  const lastMatch = tags.map(tag => pattern.exec(tag)).filter(Boolean).sort((a,b) => {
-    const av=a.slice(1).map(BigInt),bv=b.slice(1).map(BigInt);
-    for(let i=0;i<3;i++)if(av[i]!==bv[i])return av[i]>bv[i]?-1:1;
-    return 0;
-  })[0];
-  const patchText = String(patch+1n).padStart(lastMatch?.[3]?.length || 1,'0');
-  return prefix + major + '.' + minor + '.' + patchText;
+  const latest = matches[0];
+  const digits = latest ? latest.slice(1).map(BigInt) :
+    (format === 'v2' ? [0n,0n] : [0n,0n,0n]);
+  digits[digits.length-1] += 1n;
+  const patchWidth = latest?.[latest.length-1]?.length || 1;
+  const version = digits.map((n,i)=> i === digits.length-1 ?
+    String(n).padStart(patchWidth,'0') : String(n)).join('.');
+  return prefix + (format === 'plain3' ? '' : 'v') + version;
 }
 module.exports = {parseConfig, chooseTargets, promptTargets, nextTargetTag};

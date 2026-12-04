@@ -10,5 +10,61 @@
         "jobName": "Deploy to EKS Staging (Compute Engine service)"
       }
     }
+  },
+  "Eshopbox-Enginnering/building-blocks": {
+    "targets": {
+      "buildingblocks": {
+        "tagPrefix": "dev_bb-",
+        "versionFormat": "v3",
+        "jobName": "Deploy to EKS Staging (wthout cron service)"
+      },
+      "cron": {
+        "tagPrefix": "dev_cron-",
+        "versionFormat": "v3",
+        "jobName": "Deploy to EKS Staging (Compute Engine service)"
+      }
+    }
+  },
+  "Eshopbox-Enginnering/whatsapp-notifications-webhook-service": {
+    "targets": {
+      "webhook": {
+        "tagPrefix": "dev_webhook-",
+        "versionFormat": "v3",
+        "jobName": "Deploy to EKS Staging (webhook service)"
+      },
+      "notification": {
+        "tagPrefix": "dev_notification-",
+        "versionFormat": "v3",
+        "jobName": "Deploy to EKS Staging (notification service)"
+      }
+    }
+  },
+  "Eshopbox-Enginnering/esbproductengine": {
+    "targets": {
+      "service": {
+        "tagPrefix": "dev-",
+        "versionFormat": "v2",
+        "jobName": "Deploy to EKS Staging"
+      },
+      "packages": {
+        "tagPrefix": "dev_packages-",
+        "versionFormat": "plain3",
+        "jobName": "Deploy to EKS Staging (Packages only)"
+      }
+    }
+  },
+  "Eshopbox-Enginnering/esb-shipping-service": {
+    "targets": {
+      "service": {
+        "tagPrefix": "dev-",
+        "versionFormat": "v3",
+        "jobName": "Deploy to EKS Staging (service)"
+      },
+      "backend": {
+        "tagPrefix": "dev_backend-",
+        "versionFormat": "v3",
+        "jobName": "Deploy to EKS Staging (backend service)"
+      }
+    }
   }
 }
