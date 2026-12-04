@@ -31,7 +31,7 @@ class StagingPR extends StagingGit {
     }
   }
 
-  async tagPromoted({number, head, tagPrefix, assertCurrent, workflowFile}) {
+  async tagPromoted({number, head, tagPrefix, versionFormat = 'plain3', assertCurrent, workflowFile}) {
     if (!DEPLOY_WORKFLOWS.includes(workflowFile)) throw Error('Unsupported CI/CD workflow.');
     await assertCurrent();
     const previous = await this.existingTarget(number, head, tagPrefix);
@@ -39,7 +39,7 @@ class StagingPR extends StagingGit {
     const snapshot = await this.git('show', this.staging + ':.github/workflows/' + workflowFile);
     if (!/^\s+workflow_dispatch\s*:/m.test(snapshot)) throw Error('Staging workflow cannot be dispatched.');
     await this.assertStaging(this.staging);
-    const tag = nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'));
+    const tag = nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'), versionFormat);
     await this.git('-c','user.name=github-actions[bot]',
       '-c','user.email=41898282+github-actions[bot]@users.noreply.github.com',
       'tag','-a',tag,this.staging,'-m','auto-staging-deploy:v1 ' + JSON.stringify({pr:number,head}));
@@ -48,7 +48,7 @@ class StagingPR extends StagingGit {
     return {tag,commit:this.staging};
   }
 
-  async publish({number, head, issue, workflowFile, assertCurrent, status, tagPrefix = 'dev-v'}) {
+  async publish({number, head, issue, workflowFile, assertCurrent, status, tagPrefix = 'dev-v', versionFormat = 'plain3'}) {
     if (!DEPLOY_WORKFLOWS.includes(workflowFile))
       throw new Error('Unsupported CI/CD workflow for staging promotion');
     // If this exact reviewed head is already in staging (e.g. prior promotion
@@ -68,7 +68,7 @@ class StagingPR extends StagingGit {
         throw new Error('The existing staging snapshot lacks workflow_dispatch in .github/workflows/' + workflowFile + '. No staging tag created.');
       await this.assertStaging(this.staging);
       const tag = tagPrefix === 'dev-v' ? nextTag((await this.git('tag', '--list', 'dev-v*')).trim().split('\n')) :
-        nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'));
+        nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'), versionFormat);
       await this.git('-c','user.name=github-actions[bot]',
         '-c','user.email=41898282+github-actions[bot]@users.noreply.github.com',
         'tag','-a',tag,this.staging,'-m','auto-staging-deploy:v1 ' + JSON.stringify({pr:number,head}));
@@ -193,7 +193,7 @@ class StagingPR extends StagingGit {
     });
     await assertCurrent();
     const tag = tagPrefix === 'dev-v' ? nextTag((await this.git('tag', '--list', 'dev-v*')).trim().split('\n')) :
-        nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'));
+        nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'), versionFormat);
     await this.git('-c','user.name=github-actions[bot]',
       '-c','user.email=41898282+github-actions[bot]@users.noreply.github.com',
       'tag','-a',tag,this.staging,'-m','auto-staging-deploy:v1 ' + JSON.stringify({pr:number,head}));
