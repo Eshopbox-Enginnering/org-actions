@@ -388,7 +388,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
       await status(promptTargets(pr.user?.login || actor, targetMap));
       return;
     }
-    process.env.STAGING_TARGETS = selected.join(', ');
+    if (targetMap) process.env.STAGING_TARGETS = selected.join(', ');
     const assertCurrent = async () => {
       const current = await getPR();
       if (current.state !== 'open' || current.base.ref !== 'main' || current.head.sha !== head) throw new Error('PR head changed or PR is no longer open against main. Retry /deploy-staging after reviewing the current head.');
