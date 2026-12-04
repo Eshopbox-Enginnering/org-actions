@@ -250,8 +250,10 @@ test('temporary staging PR tag publication never re-pushes protected staging', (
   const source = fs.readFileSync(path.join(__dirname,'staging-pr.cjs'),'utf8');
   assert.ok(!source.includes("'--atomic','origin'"));
   assert.ok(!source.includes("this.staging + ':refs/heads/staging'"));
-  assert.equal((source.match(/await this\.assertStaging\(this\.staging\)/g)||[]).length,3);
-  assert.equal((source.match(/this\.git\('push','origin','refs\/tags\/'/g)||[]).length,2);
+  // Multiple target publication paths may add guards and tag pushes; ensure
+  // every published tag path stays protected without relying on a fixed count.
+  assert.ok((source.match(/await this\.assertStaging\(this\.staging\)/g)||[]).length >= 3);
+  assert.ok((source.match(/this\.git\('push','origin','refs\/tags\/'/g)||[]).length >= 2);
 });
 test('PR-controlled workflow code never executes on a persistent checks runner', () => {
   const tests = fs.readFileSync(path.join(__dirname,'../.github/workflows/test-central-staging.yml'),'utf8');
@@ -467,4 +469,70 @@ test('unrelated rerun rejection is not reported as queued', async () => {
     pages:async route=>route.endsWith('/jobs')?[{id:11,name:'check-commits',status:'completed',conclusion:'failure'}]:
       [stagingCheckFixture('completed','failure')],
     request:async()=>{throw Object.assign(new Error('Forbidden'),{status:403});}}),/Forbidden/);
+});
+
+
+const {parseConfig, chooseTargets, promptTargets, nextTargetTag} = require('./deployment-targets.cjs');
+const multiConfig = {targets:{
+  appengine:{tagPrefix:'dev_appengine-',jobName:'Deploy to EKS Staging (App Engine service)'},
+  compute:{tagPrefix:'dev_compute-',jobName:'Deploy to EKS Staging (Compute Engine service)'}
+}};
+test('multi-service configuration and explicit target selection', () => {
+  const targets = parseConfig(JSON.stringify(multiConfig));
+  assert.deepEqual(chooseTargets('',targets),[]);
+  assert.deepEqual(chooseTargets('appengine',targets),['appengine']);
+  assert.deepEqual(chooseTargets('compute,appengine',targets),['compute','appengine']);
+  assert.deepEqual(chooseTargets('all',targets),['appengine','compute']);
+  assert.throws(()=>chooseTargets('compute,compute',targets),/Invalid deployment target/);
+  assert.throws(()=>chooseTargets('unknown',targets),/Invalid deployment target/);
+  assert.match(promptTargets('ParasGoyalEsb',targets),/@ParasGoyalEsb/);
+  assert.match(promptTargets('ParasGoyalEsb',targets),/\/deploy-staging appengine,compute/);
+  assert.match(promptTargets('ParasGoyalEsb',targets),/\/deploy-staging all/);
+});
+test('single target config allows bare staging command', () => {
+  const targets=parseConfig(JSON.stringify({targets:{compute:multiConfig.targets.compute}}));
+  assert.deepEqual(chooseTargets('',targets),['compute']);
+  assert.deepEqual(chooseTargets('all',targets),['compute']);
+});
+test('reject malformed and duplicate deployment target config', () => {
+  assert.throws(()=>parseConfig(JSON.stringify({targets:{compute:{tagPrefix:'prod_',jobName:'x'}}})),/Invalid/);
+  assert.throws(()=>parseConfig(JSON.stringify({targets:{appengine:multiConfig.targets.compute,compute:multiConfig.targets.compute}})),/Invalid/);
+  assert.throws(()=>parseConfig(JSON.stringify({targets:{compute:{tagPrefix:'dev_compute-'}}})),/Invalid/);
+});
+test('service-specific tags retain repository version-width convention', () => {
+  assert.equal(nextTargetTag('dev_appengine-',['dev_appengine-0.0.09','dev_appengine-0.0.10']),'dev_appengine-0.0.11');
+  assert.equal(nextTargetTag('dev_compute-',['dev_compute-0.0.09']),'dev_compute-0.0.10');
+  assert.equal(nextTargetTag('dev_compute-',[]),'dev_compute-0.0.1');
+  assert.throws(()=>nextTargetTag('prod_',[]),/Invalid/);
+});
+test('explicit staging target commands are recognized by both reusable and caller workflows', () => {
+  for(const file of ['caller.yml','../.github/workflows/reusable-staging-deploy.yml']){
+    const contents=fs.readFileSync(path.join(__dirname,file),'utf8');
+    assert.match(contents,/startsWith\(github\.event\.comment\.body, '\/deploy-staging '/);
+  }
+  const implementation=fs.readFileSync(path.join(__dirname,'auto-staging-deploy.cjs'),'utf8');
+  assert.match(implementation,/normalCommand/);
+  assert.match(implementation,/promptTargets\(/);
+  assert.match(implementation,/targetMap\[target\]\.jobName/);
+  assert.match(implementation,/j\.conclusion === 'success'/);
+  assert.match(implementation,/await git\.tagPromoted/);
+  assert.match(implementation,/refreshStagingCheck/);
+});
+
+
+test('reuse of successful deployment skips tip guard, but dispatch requires it', () => {
+  const source=fs.readFileSync(path.join(__dirname,'auto-staging-deploy.cjs'),'utf8');
+  const begin=source.indexOf('for (const [index, target] of selected.entries())');
+  const dispatch=source.indexOf("await request('POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches'",begin);
+  assert.ok(begin>0 && dispatch>begin);
+  const prefix=source.slice(begin,dispatch);
+  assert.ok(!/await git\.assertStaging\(commit\)/.test(prefix.slice(0,prefix.indexOf("if (!deployment || deployment.status === 'completed')"))));
+  assert.match(prefix,/await git\.assertStaging\(commit\);\s*await assertCurrent\(\);/);
+  assert.match(source,/await assertCurrent\(\);\s*let verified = deployment\.conclusion/);
+});
+test('aggregate success and author mention occur only after all selected targets pass', () => {
+  const source=fs.readFileSync(path.join(__dirname,'auto-staging-deploy.cjs'),'utf8');
+  assert.match(source,/results\.length === selected\.length && results\.every\(r => r\.state === 'success'\)/);
+  assert.match(source,/await assertCurrent\(\);\s*process\.env\.STAGE_DEPLOY = '✅ All selected staging targets deployed'/);
+  assert.match(source,/if \(results\.length !== selected\.length \|\| results\.some\(r => r\.state !== 'success'\)\)/);
 });

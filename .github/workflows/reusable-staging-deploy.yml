@@ -18,6 +18,7 @@ jobs:
       github.event.action == 'created' &&
       github.event.issue.pull_request &&
       (github.event.comment.body == '/deploy-staging' ||
+       startsWith(github.event.comment.body, '/deploy-staging ') ||
        (github.event.comment.body == '/force-deploy-staging' ||
        startsWith(github.event.comment.body, '/force-deploy-staging ')))
     # Keep acknowledgement on the existing dedicated checks runner.
@@ -61,6 +62,7 @@ jobs:
       github.event.action == 'created' &&
       github.event.issue.pull_request &&
       (github.event.comment.body == '/deploy-staging' ||
+       startsWith(github.event.comment.body, '/deploy-staging ') ||
        (github.event.comment.body == '/force-deploy-staging' ||
        startsWith(github.event.comment.body, '/force-deploy-staging ')))
     # Long-running CI/CD polling must not block the dedicated PR-check runner.

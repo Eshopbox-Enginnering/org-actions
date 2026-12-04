@@ -1,0 +1,14 @@
+{
+  "Eshopbox-Enginnering/esb-b2b-orders-service": {
+    "targets": {
+      "appengine": {
+        "tagPrefix": "dev_appengine-",
+        "jobName": "Deploy to EKS Staging (App Engine service)"
+      },
+      "compute": {
+        "tagPrefix": "dev_compute-",
+        "jobName": "Deploy to EKS Staging (Compute Engine service)"
+      }
+    }
+  }
+}
