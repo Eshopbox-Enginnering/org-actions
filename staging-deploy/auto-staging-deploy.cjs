@@ -512,7 +512,8 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     const selectedTags = [];
     for (const [index, target] of selected.entries()) {
       await assertCurrent();
-      await git.assertStaging(commit);
+      // A previously verified deployment remains valid when staging advances.
+      // Only require the staging tip for new tag creation or dispatch.
       const tagInfo = index === 0 ? published :
         await git.tagPromoted({number, head, tagPrefix:targetMap[target].tagPrefix, workflowFile, assertCurrent});
       if (tagInfo.commit !== commit) throw Error('Target tag does not match the verified staging snapshot.');
@@ -529,6 +530,8 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
       if (deployment?.status !== 'completed' || deployment?.conclusion !== 'success') {
         if (!deployment || deployment.status === 'completed') {
           const previous = deployment?.id || 0;
+          await git.assertStaging(commit);
+          await assertCurrent();
           await request('POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches',
             {workflow_id:workflowFile, ref:tag});
           deployment = undefined;
@@ -563,6 +566,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
           break;
         }
       }
+      await assertCurrent();
       let verified = deployment.conclusion === 'success';
       if (verified && targetMap) {
         const jobs = await pages('GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs',
@@ -577,9 +581,12 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
       process.env.STAGING_TARGET_RESULTS = results.map(r =>
         (r.state === 'success' ? '✅ ' : '❌ ') + r.target + ' — \`' + r.tag + '\`' +
         (r.url ? ' ([run](' + r.url + '))' : '')).join('\n');
-      process.env.STAGE_DEPLOY = results.every(r => r.state === 'success') ?
+      const completed = results.length === selected.length && results.every(r => r.state === 'success');
+      process.env.STAGE_DEPLOY = completed ?
         '✅ ' + results.length + '/' + selected.length + ' staging targets deployed' :
-        '⚠️ ' + results.filter(r => r.state === 'success').length + '/' + selected.length + ' staging targets deployed';
+        results.some(r => r.state !== 'success') ?
+          '⚠️ ' + results.filter(r => r.state === 'success').length + '/' + selected.length + ' staging targets deployed' :
+          '⏳ ' + results.length + '/' + selected.length + ' staging targets deployed';
       await status(results.every(r => r.state === 'success') ?
         (alreadySucceeded ? '⏳ Previously verified ' + target + ' deployment (no new tag or deployment)' : '⏳ ' + target + ' deployment succeeded; checking remaining targets') :
         '⚠️ Staging deployment failed for ' + target);
@@ -589,6 +596,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
       throw Error('Deployment incomplete. Successful targets will not be redeployed on retry. ' +
         results.map(r => r.target + ': ' + (r.detail || r.state)).join('; '));
     }
+    await assertCurrent();
     process.env.STAGE_DEPLOY = '✅ All selected staging targets deployed';
     await status('✅ Staging deployment succeeded for ' + selected.join(', ') + ' · ' + commit.slice(0,10));
 
