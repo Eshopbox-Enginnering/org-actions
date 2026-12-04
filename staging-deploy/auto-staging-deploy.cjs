@@ -2,6 +2,9 @@
 
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const fs = require('node:fs');
+const path = require('node:path');
+const {parseConfig, chooseTargets, promptTargets} = require('./deployment-targets.cjs');
 const execute = promisify(execFile);
 const STAGING_CHECK = 'Check PR commits exist in staging';
 const STAGING_WORKFLOW = '.github/workflows/check-commits-in-staging.yml';
@@ -293,7 +296,8 @@ async function deploy({ github, context, core, git, command: run, forceDeployUse
   const event = context.payload;
   if (context.eventName !== 'issue_comment' || event.action !== 'created' || !event.issue?.pull_request) return;
   const forceCommand = /^\/force-deploy-staging(?:\s+([\s\S]*))?$/.exec(event.comment?.body || '');
-  if (event.comment?.body !== '/deploy-staging' && !forceCommand) return;
+  const normalCommand = /^\/deploy-staging(?:\s+(.+))?$/.exec(event.comment?.body || '');
+  if (!normalCommand && !forceCommand) return;
   const force = Boolean(forceCommand);
   const reason = forceCommand?.[1]?.trim();
   const actor = event.comment.user.login;
@@ -339,6 +343,7 @@ async function deploy({ github, context, core, git, command: run, forceDeployUse
 | Tag & CI/CD | ${stepState(process.env.STAGE_DEPLOY, 'deploy')} |
 
 **Workflow run:** [View execution](${statusUrl}/actions/runs/${context.runId})
+${process.env.STAGING_TARGET_RESULTS ? '**Deployment targets:**\\n' + process.env.STAGING_TARGET_RESULTS + '\\n' : ''}
 ${process.env.STAGING_PR_URL ? `**Staging PR:** [View PR](${process.env.STAGING_PR_URL})\n` : ''}${process.env.STAGING_TAG ? `**Tag:** ${process.env.STAGING_RUN_URL ? `[${process.env.STAGING_TAG} — View deployment](${process.env.STAGING_RUN_URL})` : `\`${process.env.STAGING_TAG}\` (awaiting CI/CD run)`}\n` : ''}${process.env.STAGING_RUN_URL ? `**CI/CD:** [View staging run](${process.env.STAGING_RUN_URL})\n` : ''}
 ${!failed && process.env.STAGE_DEPLOY?.startsWith('✅') && /^[A-Za-z0-9-]+$/.test(process.env.STAGING_PR_AUTHOR || '') ? `**PR author:** @${process.env.STAGING_PR_AUTHOR} — staging deployment succeeded; please verify the application.\n` : ''}
 ${postDeployCheck ? `**Post-deployment validation:** ${postDeployCheck}\n` : ''}
@@ -463,9 +468,20 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     if (available.length !== 1)
       throw new Error('Expected exactly one active staging CI/CD workflow (cicd.yml, ci-cd.yml, cicd.yaml, ci-cd.yaml); found: ' + available.join(', '));
     const workflowFile = available[0];
+    const configured = JSON.parse(fs.readFileSync(path.join(__dirname, 'repository-targets.json'), 'utf8'))[repo.owner + '/' + repo.repo];
+    const targetMap = configured ? parseConfig(JSON.stringify(configured)) : null;
+    if (force && targetMap) throw Error('Force deployment with multiple targets is not supported. Use /deploy-staging with explicit targets.');
+    if (!targetMap && normalCommand?.[1]) throw Error('This repository has one deployment target. Use /deploy-staging without arguments.');
+    const selected = targetMap ? chooseTargets(normalCommand?.[1] || '', targetMap) : ['default'];
+    if (!selected.length) {
+      await status(promptTargets(pr.user?.login || actor, targetMap));
+      return;
+    }
+    process.env.STAGING_TARGETS = selected.join(', ');
     await git.prepare(number, head);
     await assertCurrent();
-    published = await git.existing(number, head);
+    const firstPrefix = targetMap ? targetMap[selected[0]] : 'dev-v';
+    published = targetMap ? await git.existingTarget(number, head, firstPrefix) : await git.existing(number, head);
     if (published && published.commit !== git.staging) {
       const previousRuns = await pages('GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs', {
         workflow_id: workflowFile, branch: published.tag, event: 'workflow_dispatch', head_sha: published.commit,
@@ -477,52 +493,81 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     const previouslyTagged = Boolean(published);
     if (!published) {
       const issue = pr.head.ref.match(/^(?:feature|bug|fix)\/(\d+)(?:\D|$)/i)?.[1] || pr.title?.match(/#(\d+)\b/)?.[1];
-      published = await git.publish({ number, head, issue, workflowFile, assertCurrent: async () => { await gates(); await assertCurrent(); }, status });
+      published = await git.publish({ number, head, issue, workflowFile, tagPrefix:firstPrefix, assertCurrent: async () => { await gates(); await assertCurrent(); }, status });
     }
-    const { tag, commit } = published;
+    const { commit } = published;
     process.env.STAGE_PR = previouslyTagged ?
       '✅ Existing staging promotion verified (no new PR or merge)' :
       process.env.STAGING_PR_URL ?
         '✅ Staging PR auto-merged by authorized GitHub App after CI validation' :
         '✅ Commit already present on staging (no new PR needed)';
-    process.env.STAGING_TAG = tag;
-    process.env.STAGE_DEPLOY = '⏳ Checking for existing staging CI/CD run';
-    await status(previouslyTagged ? '⏳ Existing staging tag found; checking deployment' : '⏳ Staging ready; preparing CI/CD');
-    const deployments = () => pages('GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs', { workflow_id: workflowFile, branch: tag, event: 'workflow_dispatch', head_sha: commit });
-    let deployment = newest((await deployments()).filter(r => r.head_sha === commit && r.head_branch === tag && r.event === 'workflow_dispatch'));
-    if (deployment?.status === 'completed' && deployment.conclusion === 'success') {
-      await assertCurrent();
-      process.env.STAGING_RUN_URL = deployment.html_url;
-      process.env.STAGE_DEPLOY = '✅ Existing deployment verified — no new CI/CD run';
-      await status('✅ Already deployed ' + tag + ' · ' + commit.slice(0, 10) + ' (no new tag or deployment)');
-    } else {
+    const results = [];
+    const selectedTags = [];
+    for (const [index, target] of selected.entries()) {
       await assertCurrent();
       await git.assertStaging(commit);
-      if (!deployment || deployment.status === 'completed') {
-        const previous = deployment?.id || 0;
-        await request('POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches', { workflow_id: workflowFile, ref: tag });
-        deployment = undefined;
-        const deadline = now() + 120000;
-        do {
-          deployment = newest((await deployments()).filter(r => r.id > previous && r.head_sha === commit && r.head_branch === tag && r.event === 'workflow_dispatch'));
-          if (!deployment) await sleep(5000);
-        } while (!deployment && now() < deadline);
-        if (!deployment) throw new Error(`Dispatched ${tag}, but could not locate its deployment run. Retry /deploy-staging to resume.`);
+      const tagInfo = index === 0 ? published :
+        await git.tagPromoted({number, head, tagPrefix:targetMap[target], workflowFile, assertCurrent});
+      if (tagInfo.commit !== commit) throw Error('Target tag does not match the verified staging snapshot.');
+      const tag = tagInfo.tag;
+      selectedTags.push(tag);
+      process.env.STAGING_TAG = selectedTags.join(', ');
+      process.env.STAGE_DEPLOY = '⏳ ' + target + ': locating deployment';
+      await status('⏳ Preparing ' + target + ' staging deployment');
+      const deployments = () => pages('GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs',
+        {workflow_id:workflowFile, branch:tag, event:'workflow_dispatch', head_sha:commit});
+      let deployment = newest((await deployments()).filter(r =>
+        r.head_sha === commit && r.head_branch === tag && r.event === 'workflow_dispatch'));
+      if (deployment?.status !== 'completed' || deployment?.conclusion !== 'success') {
+        if (!deployment || deployment.status === 'completed') {
+          const previous = deployment?.id || 0;
+          await request('POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches',
+            {workflow_id:workflowFile, ref:tag});
+          deployment = undefined;
+          const foundDeadline = now() + 120000;
+          do {
+            deployment = newest((await deployments()).filter(r =>
+              r.id > previous && r.head_sha === commit && r.head_branch === tag && r.event === 'workflow_dispatch'));
+            if (!deployment) await sleep(5000);
+          } while (!deployment && now() < foundDeadline);
+          if (!deployment) {
+            results.push({target, tag, state:'failed', detail:'Dispatch not found'});
+            break;
+          }
+        }
         process.env.STAGING_RUN_URL = deployment.html_url;
-        await status('⏳ CI/CD run started for ' + tag + '; waiting for staging deployment');
+        await status('⏳ Deploying ' + target + ' using ' + tag);
+        const deadline = now() + 70 * 60 * 1000;
+        while (deployment.status !== 'completed') {
+          if (now() >= deadline) {
+            results.push({target, tag, state:'failed', detail:'Deployment timed out',url:deployment.html_url});
+            break;
+          }
+          await sleep(15000);
+          deployment = (await request('GET /repos/{owner}/{repo}/actions/runs/{run_id}',{run_id:deployment.id})).data;
+        }
+        if (results.some(r => r.target === target && r.state === 'failed')) break;
       }
-      const deadline = now() + 70 * 60 * 1000;
-      while (deployment.status !== 'completed') {
-        if (now() >= deadline) throw new Error(`Deployment still running for ${tag}: ${deployment.html_url}. Retry /deploy-staging to resume watching.`);
-        await sleep(15000);
-        deployment = (await request('GET /repos/{owner}/{repo}/actions/runs/{run_id}', { run_id: deployment.id })).data;
-      }
-      if (deployment.conclusion !== 'success') throw new Error(`Deployment of ${tag} ended with ${deployment.conclusion}: ${deployment.html_url}. No success comment or staging check rerun was issued.`);
-      await assertCurrent();
-      process.env.STAGING_RUN_URL = deployment.html_url;
-      process.env.STAGE_DEPLOY = '✅ Deployment succeeded';
-      await status('✅ Staging deployment succeeded for ' + tag + ' · ' + commit.slice(0, 10) + ' — verify application on staging');
+      results.push({target,tag,state:deployment.conclusion === 'success' ? 'success' : 'failed',
+        detail:deployment.conclusion,url:deployment.html_url});
+      process.env.STAGING_TARGET_RESULTS = results.map(r =>
+        (r.state === 'success' ? '✅ ' : '❌ ') + r.target + ' — \`' + r.tag + '\`' +
+        (r.url ? ' ([run](' + r.url + '))' : '')).join('\\n');
+      process.env.STAGE_DEPLOY = results.every(r => r.state === 'success') ?
+        '✅ ' + results.length + '/' + selected.length + ' staging targets deployed' :
+        '⚠️ ' + results.filter(r => r.state === 'success').length + '/' + selected.length + ' staging targets deployed';
+      await status(results.every(r => r.state === 'success') ?
+        '⏳ ' + target + ' deployment succeeded; checking remaining targets' :
+        '⚠️ Staging deployment failed for ' + target);
+      if (deployment.conclusion !== 'success') break;
     }
+    if (results.length !== selected.length || results.some(r => r.state !== 'success')) {
+      throw Error('Deployment incomplete. Successful targets will not be redeployed on retry. ' +
+        results.map(r => r.target + ': ' + (r.detail || r.state)).join('; '));
+    }
+    process.env.STAGE_DEPLOY = '✅ All selected staging targets deployed';
+    await status('✅ Staging deployment succeeded for ' + selected.join(', ') + ' · ' + commit.slice(0,10));
+
     if (force) {
       // Label creation is only attempted after confirmed deployment success.
       // A 404 means this repo has not used the force-deployed label yet.
