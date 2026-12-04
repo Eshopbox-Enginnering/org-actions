@@ -343,7 +343,7 @@ async function deploy({ github, context, core, git, command: run, forceDeployUse
 | Tag & CI/CD | ${stepState(process.env.STAGE_DEPLOY, 'deploy')} |
 
 **Workflow run:** [View execution](${statusUrl}/actions/runs/${context.runId})
-${process.env.STAGING_TARGET_RESULTS ? '**Deployment targets:**\\n' + process.env.STAGING_TARGET_RESULTS + '\\n' : ''}
+${process.env.STAGING_TARGET_RESULTS ? '**Deployment targets:**\n' + process.env.STAGING_TARGET_RESULTS + '\n' : ''}
 ${process.env.STAGING_PR_URL ? `**Staging PR:** [View PR](${process.env.STAGING_PR_URL})\n` : ''}${process.env.STAGING_TAG ? `**Tag:** ${process.env.STAGING_RUN_URL ? `[${process.env.STAGING_TAG} — View deployment](${process.env.STAGING_RUN_URL})` : `\`${process.env.STAGING_TAG}\` (awaiting CI/CD run)`}\n` : ''}${process.env.STAGING_RUN_URL ? `**CI/CD:** [View staging run](${process.env.STAGING_RUN_URL})\n` : ''}
 ${!failed && process.env.STAGE_DEPLOY?.startsWith('✅') && /^[A-Za-z0-9-]+$/.test(process.env.STAGING_PR_AUTHOR || '') ? `**PR author:** @${process.env.STAGING_PR_AUTHOR} — staging deployment succeeded; please verify the application.\n` : ''}
 ${postDeployCheck ? `**Post-deployment validation:** ${postDeployCheck}\n` : ''}
@@ -472,7 +472,14 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     const targetMap = configured ? parseConfig(JSON.stringify(configured)) : null;
     if (force && targetMap) throw Error('Force deployment with multiple targets is not supported. Use /deploy-staging with explicit targets.');
     if (!targetMap && normalCommand?.[1]) throw Error('This repository has one deployment target. Use /deploy-staging without arguments.');
-    const selected = targetMap ? chooseTargets(normalCommand?.[1] || '', targetMap) : ['default'];
+    let selected;
+    try {
+      selected = targetMap ? chooseTargets(normalCommand?.[1] || '', targetMap) : ['default'];
+    } catch (error) {
+      if (!targetMap) throw error;
+      await status('⚠️ ' + error.message + '\n\n' + promptTargets(pr.user?.login || actor, targetMap));
+      return;
+    }
     if (!selected.length) {
       await status(promptTargets(pr.user?.login || actor, targetMap));
       return;
@@ -480,7 +487,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     process.env.STAGING_TARGETS = selected.join(', ');
     await git.prepare(number, head);
     await assertCurrent();
-    const firstPrefix = targetMap ? targetMap[selected[0]] : 'dev-v';
+    const firstPrefix = targetMap ? targetMap[selected[0]].tagPrefix : 'dev-v';
     published = targetMap ? await git.existingTarget(number, head, firstPrefix) : await git.existing(number, head);
     if (published && published.commit !== git.staging) {
       const previousRuns = await pages('GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs', {
@@ -507,7 +514,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
       await assertCurrent();
       await git.assertStaging(commit);
       const tagInfo = index === 0 ? published :
-        await git.tagPromoted({number, head, tagPrefix:targetMap[target], workflowFile, assertCurrent});
+        await git.tagPromoted({number, head, tagPrefix:targetMap[target].tagPrefix, workflowFile, assertCurrent});
       if (tagInfo.commit !== commit) throw Error('Target tag does not match the verified staging snapshot.');
       const tag = tagInfo.tag;
       selectedTags.push(tag);
@@ -546,20 +553,32 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
           await sleep(15000);
           deployment = (await request('GET /repos/{owner}/{repo}/actions/runs/{run_id}',{run_id:deployment.id})).data;
         }
-        if (results.some(r => r.target === target && r.state === 'failed')) break;
+        if (results.some(r => r.target === target && r.state === 'failed')) {
+        process.env.STAGING_TARGET_RESULTS = results.map(r => '❌ ' + r.target + ' — `'+r.tag+'`').join('\n');
+        break;
       }
-      results.push({target,tag,state:deployment.conclusion === 'success' ? 'success' : 'failed',
-        detail:deployment.conclusion,url:deployment.html_url});
+      }
+      let verified = deployment.conclusion === 'success';
+      if (verified && targetMap) {
+        const jobs = await pages('GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs',
+          {run_id:deployment.id, filter:'latest'});
+        verified = jobs.some(j => j.name === targetMap[target].jobName &&
+          j.status === 'completed' && j.conclusion === 'success');
+      }
+      results.push({target,tag,state:verified ? 'success' : 'failed',
+        detail:verified ? 'success' : (deployment.conclusion === 'success' ?
+          'Configured deployment job was skipped or did not succeed' : deployment.conclusion),
+        url:deployment.html_url});
       process.env.STAGING_TARGET_RESULTS = results.map(r =>
         (r.state === 'success' ? '✅ ' : '❌ ') + r.target + ' — \`' + r.tag + '\`' +
-        (r.url ? ' ([run](' + r.url + '))' : '')).join('\\n');
+        (r.url ? ' ([run](' + r.url + '))' : '')).join('\n');
       process.env.STAGE_DEPLOY = results.every(r => r.state === 'success') ?
         '✅ ' + results.length + '/' + selected.length + ' staging targets deployed' :
         '⚠️ ' + results.filter(r => r.state === 'success').length + '/' + selected.length + ' staging targets deployed';
       await status(results.every(r => r.state === 'success') ?
         '⏳ ' + target + ' deployment succeeded; checking remaining targets' :
         '⚠️ Staging deployment failed for ' + target);
-      if (deployment.conclusion !== 'success') break;
+      if (!verified) break;
     }
     if (results.length !== selected.length || results.some(r => r.state !== 'success')) {
       throw Error('Deployment incomplete. Successful targets will not be redeployed on retry. ' +
