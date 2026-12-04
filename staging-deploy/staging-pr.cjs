@@ -13,9 +13,29 @@ class StagingPR extends StagingGit {
     this.repo = repository;
   }
 
+  async existingTarget(number, head, tagPrefix) {
+    if (tagPrefix === 'dev-v') return this.existing(number, head);
+    const tags = (await this.git('for-each-ref', '--sort=-creatordate', '--format=%(refname:short)',
+      'refs/tags/' + tagPrefix + '*')).trim().split('\n').filter(Boolean);
+    for (const tag of tags) {
+      if (!tag.startsWith(tagPrefix)) continue;
+      if ((await this.git('cat-file', '-t', 'refs/tags/' + tag)).trim() !== 'tag') continue;
+      const body = await this.git('cat-file', '-p', 'refs/tags/' + tag);
+      if (!body.includes('auto-staging-deploy:v1 ' + JSON.stringify({pr:number,head}))) continue;
+      const commit = (await this.git('rev-parse', tag + '^{commit}')).trim();
+      try {
+        await this.git('merge-base', '--is-ancestor', head, commit);
+        await this.git('merge-base', '--is-ancestor', commit, this.staging);
+        return {tag,commit};
+      } catch {}
+    }
+  }
+
   async tagPromoted({number, head, tagPrefix, assertCurrent, workflowFile}) {
     if (!DEPLOY_WORKFLOWS.includes(workflowFile)) throw Error('Unsupported CI/CD workflow.');
     await assertCurrent();
+    const previous = await this.existingTarget(number, head, tagPrefix);
+    if (previous && previous.commit === this.staging) return previous;
     const snapshot = await this.git('show', this.staging + ':.github/workflows/' + workflowFile);
     if (!/^\s+workflow_dispatch\s*:/m.test(snapshot)) throw Error('Staging workflow cannot be dispatched.');
     await this.assertStaging(this.staging);
