@@ -525,6 +525,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
         {workflow_id:workflowFile, branch:tag, event:'workflow_dispatch', head_sha:commit});
       let deployment = newest((await deployments()).filter(r =>
         r.head_sha === commit && r.head_branch === tag && r.event === 'workflow_dispatch'));
+      const alreadySucceeded = deployment?.status === 'completed' && deployment.conclusion === 'success';
       if (deployment?.status !== 'completed' || deployment?.conclusion !== 'success') {
         if (!deployment || deployment.status === 'completed') {
           const previous = deployment?.id || 0;
@@ -580,7 +581,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
         '✅ ' + results.length + '/' + selected.length + ' staging targets deployed' :
         '⚠️ ' + results.filter(r => r.state === 'success').length + '/' + selected.length + ' staging targets deployed';
       await status(results.every(r => r.state === 'success') ?
-        '⏳ ' + target + ' deployment succeeded; checking remaining targets' :
+        (alreadySucceeded ? '⏳ Previously verified ' + target + ' deployment (no new tag or deployment)' : '⏳ ' + target + ' deployment succeeded; checking remaining targets') :
         '⚠️ Staging deployment failed for ' + target);
       if (!verified) break;
     }
