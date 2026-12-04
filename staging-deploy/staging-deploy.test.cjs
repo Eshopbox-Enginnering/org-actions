@@ -518,3 +518,21 @@ test('explicit staging target commands are recognized by both reusable and calle
   assert.match(implementation,/await git\.tagPromoted/);
   assert.match(implementation,/refreshStagingCheck/);
 });
+
+
+test('reuse of successful deployment skips tip guard, but dispatch requires it', () => {
+  const source=fs.readFileSync(path.join(__dirname,'auto-staging-deploy.cjs'),'utf8');
+  const begin=source.indexOf('for (const [index, target] of selected.entries())');
+  const dispatch=source.indexOf("await request('POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches'",begin);
+  assert.ok(begin>0 && dispatch>begin);
+  const prefix=source.slice(begin,dispatch);
+  assert.ok(!/await git\.assertStaging\(commit\)/.test(prefix.slice(0,prefix.indexOf("if (!deployment || deployment.status === 'completed')"))));
+  assert.match(prefix,/await git\.assertStaging\(commit\);\s*await assertCurrent\(\);/);
+  assert.match(source,/await assertCurrent\(\);\s*let verified = deployment\.conclusion/);
+});
+test('aggregate success and author mention occur only after all selected targets pass', () => {
+  const source=fs.readFileSync(path.join(__dirname,'auto-staging-deploy.cjs'),'utf8');
+  assert.match(source,/results\.length === selected\.length && results\.every\(r => r\.state === 'success'\)/);
+  assert.match(source,/await assertCurrent\(\);\s*process\.env\.STAGE_DEPLOY = '✅ All selected staging targets deployed'/);
+  assert.match(source,/if \(results\.length !== selected\.length \|\| results\.some\(r => r\.state !== 'success'\)\)/);
+});
