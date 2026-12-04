@@ -536,3 +536,23 @@ test('aggregate success and author mention occur only after all selected targets
   assert.match(source,/await assertCurrent\(\);\s*process\.env\.STAGE_DEPLOY = '✅ All selected staging targets deployed'/);
   assert.match(source,/if \(results\.length !== selected\.length \|\| results\.some\(r => r\.state !== 'success'\)\)/);
 });
+
+
+test('multi-target expansion accepts established backend version formats', () => {
+  const targets = require('./repository-targets.json');
+  for (const repo of ['building-blocks','whatsapp-notifications-webhook-service','esbproductengine','esb-shipping-service']) {
+    const cfg = parseConfig(JSON.stringify(targets['Eshopbox-Enginnering/' + repo]));
+    assert.equal(Object.keys(cfg).length,2);
+    assert.deepEqual(chooseTargets('all',cfg),Object.keys(cfg));
+  }
+  assert.equal(nextTargetTag('dev_bb-',['dev_bb-v1.1.16','dev_bb-0.0.1'],'v3'),'dev_bb-v1.1.17');
+  assert.equal(nextTargetTag('dev_cron-',['dev_cron-v1.1.0'],'v3'),'dev_cron-v1.1.1');
+  assert.equal(nextTargetTag('dev_webhook-',['dev_webhook-v1.0.41'],'v3'),'dev_webhook-v1.0.42');
+  assert.equal(nextTargetTag('dev_notification-',['dev_notification-v1.0.43'],'v3'),'dev_notification-v1.0.44');
+  assert.equal(nextTargetTag('dev-',['dev-v23.458','dev-v3.9.12','dev_packages-0.0.64'],'v2'),'dev-v23.459');
+  assert.equal(nextTargetTag('dev_packages-',['dev_packages-0.0.64'],'plain3'),'dev_packages-0.0.65');
+  assert.equal(nextTargetTag('dev-',['dev-v1.4.1121'],'v3'),'dev-v1.4.1122');
+  assert.equal(nextTargetTag('dev_backend-',['dev_backend-v1.0.25'],'v3'),'dev_backend-v1.0.26');
+  assert.throws(()=>parseConfig(JSON.stringify({targets:{invalid:{tagPrefix:'prod-',versionFormat:'v3',jobName:'x'}}})),/Invalid/);
+  assert.throws(()=>parseConfig(JSON.stringify({targets:{invalid:{tagPrefix:'dev-',versionFormat:'v4',jobName:'x'}}})),/Invalid/);
+});
