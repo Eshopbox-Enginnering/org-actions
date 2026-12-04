@@ -1,0 +1,12 @@
+{
+  "Eshopbox-Enginnering/esb-b2b-orders-service": {
+    "targets": {
+      "appengine": {
+        "tagPrefix": "dev_appengine-"
+      },
+      "compute": {
+        "tagPrefix": "dev_compute-"
+      }
+    }
+  }
+}
