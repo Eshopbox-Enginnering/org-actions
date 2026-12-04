@@ -500,7 +500,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
     const previouslyTagged = Boolean(published);
     if (!published) {
       const issue = pr.head.ref.match(/^(?:feature|bug|fix)\/(\d+)(?:\D|$)/i)?.[1] || pr.title?.match(/#(\d+)\b/)?.[1];
-      published = await git.publish({ number, head, issue, workflowFile, tagPrefix:firstPrefix, assertCurrent: async () => { await gates(); await assertCurrent(); }, status });
+      published = await git.publish({ number, head, issue, workflowFile, tagPrefix:firstPrefix, versionFormat:targetMap?.[selected[0]]?.versionFormat, assertCurrent: async () => { await gates(); await assertCurrent(); }, status });
     }
     const { commit } = published;
     process.env.STAGE_PR = previouslyTagged ?
@@ -515,7 +515,7 @@ ${failed ? '**Action required:** Review the failure and retry \`/deploy-staging\
       // A previously verified deployment remains valid when staging advances.
       // Only require the staging tip for new tag creation or dispatch.
       const tagInfo = index === 0 ? published :
-        await git.tagPromoted({number, head, tagPrefix:targetMap[target].tagPrefix, workflowFile, assertCurrent});
+        await git.tagPromoted({number, head, tagPrefix:targetMap[target].tagPrefix, versionFormat:targetMap[target].versionFormat, workflowFile, assertCurrent});
       if (tagInfo.commit !== commit) throw Error('Target tag does not match the verified staging snapshot.');
       const tag = tagInfo.tag;
       selectedTags.push(tag);
