@@ -2,6 +2,7 @@
 
 // Extends Shivani's validated read/review/check logic. Never directly pushes staging.
 const {StagingGit, nextTag, DEPLOY_WORKFLOWS} = require('./auto-staging-deploy.cjs');
+const {nextTargetTag} = require('./deployment-targets.cjs');
 // The original main-targeted PR is the sole place for review and CI gates.
 // This temporary promotion PR is merged through the approved organization App,
 // without waiting for separate staging PR CI or a human approval.
@@ -12,7 +13,22 @@ class StagingPR extends StagingGit {
     this.repo = repository;
   }
 
-  async publish({number, head, issue, workflowFile, assertCurrent, status}) {
+  async tagPromoted({number, head, tagPrefix, assertCurrent, workflowFile}) {
+    if (!DEPLOY_WORKFLOWS.includes(workflowFile)) throw Error('Unsupported CI/CD workflow.');
+    await assertCurrent();
+    const snapshot = await this.git('show', this.staging + ':.github/workflows/' + workflowFile);
+    if (!/^\s+workflow_dispatch\s*:/m.test(snapshot)) throw Error('Staging workflow cannot be dispatched.');
+    await this.assertStaging(this.staging);
+    const tag = nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'));
+    await this.git('-c','user.name=github-actions[bot]',
+      '-c','user.email=41898282+github-actions[bot]@users.noreply.github.com',
+      'tag','-a',tag,this.staging,'-m','auto-staging-deploy:v1 ' + JSON.stringify({pr:number,head}));
+    await this.assertStaging(this.staging);
+    await this.git('push','origin','refs/tags/' + tag + ':refs/tags/' + tag);
+    return {tag,commit:this.staging};
+  }
+
+  async publish({number, head, issue, workflowFile, assertCurrent, status, tagPrefix = 'dev-v'}) {
     if (!DEPLOY_WORKFLOWS.includes(workflowFile))
       throw new Error('Unsupported CI/CD workflow for staging promotion');
     // If this exact reviewed head is already in staging (e.g. prior promotion
@@ -31,7 +47,8 @@ class StagingPR extends StagingGit {
       if (!/^\s+workflow_dispatch\s*:/m.test(existingWorkflow))
         throw new Error('The existing staging snapshot lacks workflow_dispatch in .github/workflows/' + workflowFile + '. No staging tag created.');
       await this.assertStaging(this.staging);
-      const tag = nextTag((await this.git('tag', '--list', 'dev-v*')).trim().split('\n'));
+      const tag = tagPrefix === 'dev-v' ? nextTag((await this.git('tag', '--list', 'dev-v*')).trim().split('\n')) :
+        nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'));
       await this.git('-c','user.name=github-actions[bot]',
         '-c','user.email=41898282+github-actions[bot]@users.noreply.github.com',
         'tag','-a',tag,this.staging,'-m','auto-staging-deploy:v1 ' + JSON.stringify({pr:number,head}));
@@ -155,7 +172,8 @@ class StagingPR extends StagingGit {
       throw new Error('Merged staging does not contain reviewed main PR head. Refusing to deploy.');
     });
     await assertCurrent();
-    const tag = nextTag((await this.git('tag', '--list', 'dev-v*')).trim().split('\n'));
+    const tag = tagPrefix === 'dev-v' ? nextTag((await this.git('tag', '--list', 'dev-v*')).trim().split('\n')) :
+        nextTargetTag(tagPrefix, (await this.git('tag', '--list', tagPrefix + '*')).trim().split('\n'));
     await this.git('-c','user.name=github-actions[bot]',
       '-c','user.email=41898282+github-actions[bot]@users.noreply.github.com',
       'tag','-a',tag,this.staging,'-m','auto-staging-deploy:v1 ' + JSON.stringify({pr:number,head}));
